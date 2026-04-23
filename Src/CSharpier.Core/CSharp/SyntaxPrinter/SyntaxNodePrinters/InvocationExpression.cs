@@ -276,16 +276,25 @@ internal static class InvocationExpression
         // will be grouped as
         //   [
         //     [Identifier, InvocationExpression],
-        //     [MemberAccessExpression], [MemberAccessExpression, InvocationExpression],
-        //     [MemberAccessExpression, InvocationExpression],
-        //     [MemberAccessExpression],
+        //     [MemberAccessExpression(b)],
+        //     [MemberAccessExpression(c), InvocationExpression],
+        //     [MemberAccessExpression(d), InvocationExpression],
+        //     [MemberAccessExpression(e)],
         //   ]
-
+        //
+        // then ShouldMergeFirstTwoGroups merges the property access group:
+        //   [Identifier, InvocationExpression, MemberAccessExpression(b)]
+        //
         // so that we can print it as
-        //   a()
-        //     .b.c()
+        //   a().b
+        //     .c()
         //     .d()
         //     .e
+        //
+        // Property accesses (member access not followed by invocation) get their
+        // own groups and are merged with the identifier via ShouldMergeFirstTwoGroups.
+        // This ensures "one dot per line" when the chain breaks, while keeping
+        // short property accesses like `_db.Things` together on the first line.
 
         // TODO #451 this whole thing could possibly just turn into a big loop
         // based on the current node, and the next/previous node, decide when to create new groups.
@@ -320,11 +329,16 @@ internal static class InvocationExpression
         groups.Add(currentGroup);
         currentGroup = [];
 
-        var hasSeenNodeThatRequiresBreak = false;
+        // Each member access or conditional access starts a new group.
+        // This ensures "one dot per line" when the chain breaks:
+        //   _db.Things          (first group, merged via ShouldMergeFirstTwoGroups)
+        //       .Where(...)     (group per method call)
+        //       .Select(...)
+        //       .ToList()
         for (; index < printedNodes.Count; index++)
         {
             if (
-                hasSeenNodeThatRequiresBreak
+                currentGroup.Count > 0
                 && printedNodes[index].Node
                     is MemberAccessExpressionSyntax
                         or ConditionalAccessExpressionSyntax
@@ -332,17 +346,8 @@ internal static class InvocationExpression
             {
                 groups.Add(currentGroup);
                 currentGroup = [];
-                hasSeenNodeThatRequiresBreak = false;
             }
 
-            if (
-                printedNodes[index].Node
-                is InvocationExpressionSyntax
-                    or ElementAccessExpressionSyntax
-            )
-            {
-                hasSeenNodeThatRequiresBreak = true;
-            }
             currentGroup.Add(printedNodes[index]);
         }
 
@@ -443,6 +448,10 @@ internal static class InvocationExpression
         // merging gives us this
         this.CallMethod()
             .CallMethod();
+
+        // also merges property accesses with any identifier:
+        // someObject.Property
+        //     .CallMethod()
      */
     private static bool ShouldMergeFirstTwoGroups(
         List<List<PrintedNode>> groups,
@@ -452,6 +461,18 @@ internal static class InvocationExpression
         if (groups.Count < 2 || groups[0].Count != 1)
         {
             return false;
+        }
+
+        // Always merge when the second group is a property access (no invocations).
+        // This keeps `someObject.Property` together regardless of identifier length.
+        if (
+            !groups[1]
+                .Any(o =>
+                    o.Node is InvocationExpressionSyntax or ElementAccessExpressionSyntax
+                )
+        )
+        {
+            return true;
         }
 
         var firstNode = groups[0][0].Node;
